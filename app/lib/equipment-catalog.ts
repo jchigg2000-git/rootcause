@@ -123,7 +123,7 @@ const model = (name: string, from: number, to?: number): ModelEntry => ({ name, 
  * skid steer vs. its compact-track-loader sibling) may land in the coarser
  * bucket. That's fine: this only ever prefills a free-text field.
  */
-const MODEL_FAMILIES_BY_MAKE: Record<string, ModelFamily[]> = {
+export const MODEL_FAMILIES_BY_MAKE: Record<string, ModelFamily[]> = {
   Caterpillar: [
     {
       type: "Mini excavator",
@@ -422,6 +422,10 @@ export function modelsForMake(make: string, year?: number): string[] {
  * The machine type a catalogued make + model implies, for autopopulating the
  * machine-type field. Returns undefined for an unrecognized make or model —
  * the caller leaves the field as the operator left it rather than guessing.
+ *
+ * Also undefined when the name is ambiguous: John Deere's "670G" is both an
+ * excavator and a motor grader, and returning the first family's type made the
+ * intake effect overwrite a randomized "Motor grader" with "Excavator".
  */
 export function machineTypeForModel(make: string, model: string): MachineType | undefined {
   const normalizedMake = normalize(make);
@@ -429,10 +433,13 @@ export function machineTypeForModel(make: string, model: string): MachineType | 
   if (!normalizedMake || !normalizedModel) return undefined;
   const makeKey = Object.keys(MODEL_FAMILIES_BY_MAKE).find((name) => normalize(name) === normalizedMake);
   if (!makeKey) return undefined;
-  const family = MODEL_FAMILIES_BY_MAKE[makeKey].find((candidate) =>
-    candidate.models.some((entry) => normalize(entry.name) === normalizedModel),
+  const types = new Set(
+    MODEL_FAMILIES_BY_MAKE[makeKey]
+      .filter((candidate) => candidate.models.some((entry) => normalize(entry.name) === normalizedModel))
+      .map((candidate) => candidate.type),
   );
-  return family?.type;
+  const [only, ...others] = types;
+  return others.length === 0 ? only : undefined;
 }
 
 /**

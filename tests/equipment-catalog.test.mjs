@@ -5,10 +5,12 @@ import {
   MACHINE_TYPES,
   MANUFACTURERS,
   MODELS_BY_MAKE,
+  MODEL_FAMILIES_BY_MAKE,
   filterSuggestions,
   machineTypeForModel,
   modelsForMake,
   parseModelYear,
+  randomMachine,
 } from "../app/lib/equipment-catalog.ts";
 
 test("no make's model-suggestion list has duplicate entries", () => {
@@ -21,10 +23,34 @@ test("no make's model-suggestion list has duplicate entries", () => {
   }
 });
 
-test("a model number shared across machine types still resolves a type", () => {
-  // John Deere's "670G" is both an excavator and a motor grader — deduping
-  // the datalist suggestions must not break machine-type inference for it.
-  assert.equal(machineTypeForModel("John Deere", "670G"), "Excavator");
+test("randomMachine draws a consistent machine and autofill never contradicts it", () => {
+  // John Deere's "670G" is both an excavator and a motor grader. Returning the
+  // first family's type made the intake effect overwrite a drawn "Motor grader"
+  // with "Excavator", so an ambiguous name must infer nothing.
+  assert.equal(machineTypeForModel("John Deere", "670G"), undefined);
+  assert.equal(machineTypeForModel("John Deere", "350G"), "Excavator");
+  for (let draw = 0; draw < 2000; draw += 1) {
+    const machine = randomMachine();
+    const year = Number(machine.year);
+    const families = MODEL_FAMILIES_BY_MAKE[machine.make];
+    assert.ok(families, `${machine.make} has no model catalog`);
+    const holders = families.filter((family) => family.models.some((entry) => entry.name === machine.model));
+    assert.ok(holders.length > 0, `${machine.model} is not in ${machine.make}'s catalog`);
+    assert.ok(
+      holders.some((family) => family.type === machine.machineType),
+      `${machine.make} ${machine.model} carries no ${machine.machineType} family`,
+    );
+    assert.ok(
+      holders.some((family) =>
+        family.models.some(
+          (entry) => entry.name === machine.model && entry.from <= year && (entry.to === undefined || year <= entry.to),
+        ),
+      ),
+      `${machine.year} is outside every window for ${machine.make} ${machine.model}`,
+    );
+    const inferred = machineTypeForModel(machine.make, machine.model);
+    assert.ok(inferred === undefined || inferred === machine.machineType);
+  }
 });
 
 test("model suggestions narrow to what existed in the given year", () => {
