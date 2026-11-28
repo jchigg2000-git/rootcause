@@ -398,6 +398,22 @@ test("a dropped empty table or unknown block is reported, and the output is unch
   assert.equal(JSON.stringify(degraded), JSON.stringify(clean));
 });
 
+test("every ranked problem gets a unique pickable rank, in the model's order", () => {
+  // The outcome route accepts integer ranks 1..20 and resolves the pick with
+  // ranked.find(p => p.rank === rank): a 0, 2.5, -1 or shared rank is a fix
+  // that can never be marked as the one that worked.
+  const base = JSON.parse(REPORT_JSON);
+  const ranks = [null, "", 2.5, -1, 1, 1, 25];
+  base.ranked = ranks.map((rank, i) => ({ ...base.ranked[0], rank, problem: `Problem ${i}` }));
+  const data = parseReportJson(JSON.stringify(base), "2026-08-04");
+  assert.deepEqual(data.ranked.map((p) => p.problem), ranks.map((_, i) => `Problem ${i}`));
+  const got = data.ranked.map((p) => p.rank);
+  for (const rank of got) assert.ok(Number.isInteger(rank) && rank >= 1 && rank <= 20, `bad rank ${rank}`);
+  assert.equal(new Set(got).size, got.length, `duplicate rank in ${got}`);
+  // A valid, unclaimed model rank is kept; the first claimant of a duplicate wins.
+  assert.equal(got[4], 1);
+});
+
 // repairJson runs only after a plain JSON.parse has already failed, so everything
 // it touches is a reply that was going to be thrown away otherwise. Both halves
 // must be string-aware: the trailing-comma half was a bare regex over the whole

@@ -274,6 +274,44 @@ export function repairJson(text: string): string {
   return out;
 }
 
+/** The outcome route accepts ranks 1..MAX_RANKED only; keep the two in step. */
+const MAX_RANKED = 20;
+
+/**
+ * Give every ranked problem a unique integer rank in 1..MAX_RANKED, keeping the
+ * model's order. A model rank counts only if it is a positive integer in range
+ * that no earlier item already claimed; anything else (null, "", 2.5, -1, a
+ * duplicate) falls back to the lowest free rank at or after its position. The
+ * outcome route resolves a pick with `ranked.find(p => p.rank === rank)`, so a
+ * rank it cannot send, or a shared one, is a fix that can never be marked.
+ */
+function assignRanks<T extends { requestedRank: unknown }>(
+  items: T[],
+): Array<Omit<T, "requestedRank"> & { rank: number }> {
+  const used = new Set<number>();
+  const claimed = items.map(({ requestedRank }) => {
+    const n = typeof requestedRank === "number" || typeof requestedRank === "string"
+      ? Number(requestedRank)
+      : NaN;
+    if (requestedRank === "" || !Number.isInteger(n) || n < 1 || n > MAX_RANKED || used.has(n)) {
+      return null;
+    }
+    used.add(n);
+    return n;
+  });
+  return items.map((item, index) => {
+    let rank = claimed[index];
+    if (rank === null) {
+      rank = index + 1;
+      while (used.has(rank)) rank = (rank % MAX_RANKED) + 1;
+      used.add(rank);
+    }
+    const rest: Omit<T, "requestedRank"> & { requestedRank?: unknown } = { ...item };
+    delete rest.requestedRank;
+    return { ...rest, rank };
+  });
+}
+
 /**
  * Parse a model reply into report data.
  *
@@ -317,12 +355,12 @@ export function parseReportJson(
     if (blocks.length) sections[section.id] = blocks;
   }
 
-  const ranked: RankedProblem[] = Array.isArray(raw.ranked)
+  const rankedItems = Array.isArray(raw.ranked)
     ? raw.ranked
-        .map((entry, index) => {
+        .map((entry) => {
           const item = (entry ?? {}) as Record<string, unknown>;
           return {
-            rank: Number.isFinite(Number(item.rank)) ? Number(item.rank) : index + 1,
+            requestedRank: item.rank,
             problem: str(item.problem, 400),
             likelihood: qualitative(item.likelihood),
             confidence: qualitative(item.confidence),
@@ -339,8 +377,9 @@ export function parseReportJson(
           };
         })
         .filter((item) => item.problem)
-        .slice(0, 20)
+        .slice(0, MAX_RANKED)
     : [];
+  const ranked: RankedProblem[] = assignRanks(rankedItems);
 
   const sources: ReportSource[] = Array.isArray(raw.sources)
     ? raw.sources
