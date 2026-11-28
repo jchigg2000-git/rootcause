@@ -106,10 +106,24 @@ const evidenceLabel = (value: unknown): string | undefined => {
   return normalized in EVIDENCE_LABELS ? normalized : undefined;
 };
 
-function coerceBlock(value: unknown): Block | null {
+/**
+ * A block `parseReportJson` threw away that the model plainly meant to send: a
+ * table with no surviving rows or columns, or a block `type` the schema does
+ * not know. Either can be a section's only content, which then renders as the
+ * disclosed-gap note, so the loss has to be visible somewhere.
+ */
+export type DroppedBlock = { sectionId: SectionId; type: string; reason: "empty-table" | "unknown-type" };
+
+const warnDroppedBlock = (drop: DroppedBlock): void => {
+  // Shape only, never content: the type is capped at 20 characters by `str`.
+  console.warn(`[report] dropped ${drop.reason} block in section ${drop.sectionId}: type=${JSON.stringify(drop.type)}`);
+};
+
+function coerceBlock(value: unknown, drop: (type: string, reason: DroppedBlock["reason"]) => void): Block | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
-  switch (str(raw.type, 20)) {
+  const type = str(raw.type, 20);
+  switch (type) {
     case "paragraph": {
       const text = str(raw.text);
       return text ? { type: "paragraph", text, label: evidenceLabel(raw.label) } : null;
@@ -130,9 +144,11 @@ function coerceBlock(value: unknown): Block | null {
       const rows = Array.isArray(raw.rows)
         ? raw.rows.map((row) => strList(row, 14)).filter((row) => row.length).slice(0, 60)
         : [];
-      return columns.length && rows.length
-        ? { type: "table", columns, rows, caption: str(raw.caption, 300) || undefined }
-        : null;
+      if (columns.length && rows.length) {
+        return { type: "table", columns, rows, caption: str(raw.caption, 300) || undefined };
+      }
+      drop(type, "empty-table");
+      return null;
     }
     case "callout": {
       const text = str(raw.text);
@@ -157,13 +173,17 @@ function coerceBlock(value: unknown): Block | null {
       return cards.length ? { type: "cards", cards } : null;
     }
     default:
+      drop(type, "unknown-type");
       return null;
   }
 }
 
-const coerceBlocks = (value: unknown): Block[] =>
+const coerceBlocks = (value: unknown, sectionId: SectionId, onDrop: (drop: DroppedBlock) => void): Block[] =>
   Array.isArray(value)
-    ? value.map(coerceBlock).filter((block): block is Block => block !== null).slice(0, 40)
+    ? value
+        .map((block) => coerceBlock(block, (type, reason) => onDrop({ sectionId, type, reason })))
+        .filter((block): block is Block => block !== null)
+        .slice(0, 40)
     : [];
 
 /**
@@ -259,8 +279,15 @@ export function repairJson(text: string): string {
  *
  * Returns null only when the reply contains no usable JSON object at all —
  * that is the single condition the route treats as a failed generation.
+ *
+ * `onDrop` hears about each empty table or unknown-type block that was
+ * discarded; it defaults to a `console.warn` and never changes the result.
  */
-export function parseReportJson(content: string, generatedOn: string): ReportData | null {
+export function parseReportJson(
+  content: string,
+  generatedOn: string,
+  onDrop: (drop: DroppedBlock) => void = warnDroppedBlock,
+): ReportData | null {
   const unfenced = content.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
   const first = unfenced.indexOf("{");
   const last = unfenced.lastIndexOf("}");
@@ -286,7 +313,7 @@ export function parseReportJson(content: string, generatedOn: string): ReportDat
 
   const sections: Partial<Record<SectionId, Block[]>> = {};
   for (const section of REPORT_SECTIONS) {
-    const blocks = coerceBlocks(sectionsRaw[section.id]);
+    const blocks = coerceBlocks(sectionsRaw[section.id], section.id, onDrop);
     if (blocks.length) sections[section.id] = blocks;
   }
 

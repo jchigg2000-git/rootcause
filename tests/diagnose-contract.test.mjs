@@ -382,6 +382,22 @@ test("report JSON is parsed and coerced into the template contract", () => {
   assert.equal(parseReportJson("no json here", "2026-08-04"), null);
 });
 
+test("a dropped empty table or unknown block is reported, and the output is unchanged", () => {
+  // Either drop can be a section's only content, which then degrades to the
+  // gap note; before this nothing in report-schema.ts logged it at all.
+  const base = JSON.parse(REPORT_JSON);
+  base.sections.applicability.push({ type: "table", columns: ["Year"], rows: [] });
+  base.sections.systems.push({ type: "flowchart", nodes: ["a", "b"] });
+  const drops = [];
+  const degraded = parseReportJson(JSON.stringify(base), "2026-08-04", (drop) => drops.push(drop));
+  assert.deepEqual(drops, [
+    { sectionId: "applicability", type: "table", reason: "empty-table" },
+    { sectionId: "systems", type: "flowchart", reason: "unknown-type" },
+  ]);
+  const clean = parseReportJson(REPORT_JSON, "2026-08-04", () => assert.fail("clean report reported a drop"));
+  assert.equal(JSON.stringify(degraded), JSON.stringify(clean));
+});
+
 // repairJson runs only after a plain JSON.parse has already failed, so everything
 // it touches is a reply that was going to be thrown away otherwise. Both halves
 // must be string-aware: the trailing-comma half was a bare regex over the whole
