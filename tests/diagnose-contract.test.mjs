@@ -462,6 +462,18 @@ test("the template owns section identity, order, and numbering", () => {
   assert.match(html, /Generated 2026-08-04/);
 });
 
+test("every source citation uses the reference's source-ref anchor and lands on a source", () => {
+  // The reference renders class="source-ref" pointing at id="src-sN"; the
+  // template used class="cite" and src-N.
+  const html = renderReport(parseReportJson(REPORT_JSON, "2026-08-04"));
+  const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
+  const hrefs = [...html.matchAll(/href="#(src-[^"]*)"/g)].map((match) => match[1]);
+  assert.ok(html.includes('<a class="source-ref" href="#src-s1">'));
+  assert.ok(hrefs.length > 0);
+  for (const href of hrefs) assert.ok(ids.has(href), `#${href} has no target`);
+  assert.ok(!/\.cite\b|class="cite"|#src-\d/.test(html));
+});
+
 test("the document never scrolls sideways", () => {
   const html = renderReport(parseReportJson(REPORT_JSON, "2026-08-04"));
 

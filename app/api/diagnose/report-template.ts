@@ -191,7 +191,7 @@ th.sortable[aria-sort="ascending"]::after{content:"\\2191";color:var(--ink)}
 th.sortable[aria-sort="descending"]::after{content:"\\2193";color:var(--ink)}
 .status{display:inline-block;border-radius:2px;padding:1px 6px;font:700 .68rem var(--mono);border:1px solid currentColor;text-transform:uppercase;letter-spacing:.03em;background:#fff}
 .status.high{color:var(--danger)}.status.medium{color:var(--warn)}.status.low{color:var(--ok)}
-.cite{font-family:var(--mono);font-weight:700;text-decoration:none;font-size:.76em;vertical-align:super}
+.source-ref{font-family:var(--mono);font-weight:700;text-decoration:none;font-size:.76em;vertical-align:super}
 code{font-family:var(--mono);font-size:.92em;background:var(--panel-2);padding:1px 5px;border-radius:2px}
 
 /* ---- the ranked table is ALWAYS cards ----
@@ -304,7 +304,7 @@ code{font-family:var(--mono);font-size:.92em;background:var(--panel-2);padding:1
   .ranked-table td:last-child{border-bottom:0}
   .ranked-table td::before{content:attr(data-label);font-weight:800;text-transform:uppercase;color:#000;font-size:6.8pt;letter-spacing:.025em;margin:0}
   a[href^="http"]::after{content:" (" attr(href) ")";font-size:6.5pt;color:#333}
-  a.cite::after,.url::after{content:none}
+  a.source-ref::after,.url::after{content:none}
 }
 `.trim();
 
@@ -694,7 +694,7 @@ function renderRanked(data: ReportData): string {
       // anchors would spill onto its own row per anchor.
       const citations = item.sources.length
         ? `<span>${item.sources
-            .map((id) => `<a class="cite" href="#src-${id}">[${id}]</a>`)
+            .map((id) => `<a class="source-ref" href="#src-s${id}">[${id}]</a>`)
             .join(" ")}</span>`
         : '<span class="small">None cited</span>';
       return `<tr>
@@ -730,7 +730,7 @@ function renderSources(data: ReportData): string {
   const items = data.sources
     .map(
       (source, index) =>
-        `<li id="src-${index + 1}">
+        `<li id="src-s${index + 1}">
            <div class="source-title">${escapeHtml(source.title)}</div>
            <div class="source-meta">${escapeHtml(source.meta)}</div>
            ${
