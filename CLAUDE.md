@@ -391,10 +391,11 @@ tokens for research plus 5,339 to format, returning three priced listings.
 `pretest`. `npm run lint` is ESLint only. `npm run typecheck` (`tsc --noEmit`) exists but is
 deliberately not wired into `test` or `build` — CI runs all three.
 
-Ten of the thirteen files are pure contract/logic tests: no HTTP handler, no database. They
+Eleven of the fourteen files are pure contract/logic tests: no HTTP handler, no database. They
 cover the schema files and the request guard (`request-guard.test.mjs` — security headers, the
 cross-origin rule in both directions, statement idempotency, and that no migration declares an
-owner column again), request/report/spec/inventory validation and coercion, the interview reducer
+owner column again), request/report/spec/parts/inventory validation and coercion (including that
+a model-supplied parts link survives only as http/https), the interview reducer
 and transcript cap, the suggestion catalog and combobox helpers, the observability rollup math,
 the stale-build matcher, the `requestJson` failure shape, and the three `package.json` script
 invariants whose regression is silent.
