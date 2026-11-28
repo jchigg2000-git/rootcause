@@ -392,7 +392,7 @@ tokens for research plus 5,339 to format, returning three priced listings.
 `pretest`. `npm run lint` is ESLint only. `npm run typecheck` (`tsc --noEmit`) exists but is
 deliberately not wired into `test` or `build` — CI runs all three.
 
-Eleven of the fifteen files are pure contract/logic tests: no HTTP handler, no database. They
+Eleven of the eighteen files are pure contract/logic tests: no HTTP handler, no database. They
 cover the schema files and the request guard (`request-guard.test.mjs` — security headers, the
 cross-origin rule in both directions, statement idempotency, and that no migration declares an
 owner column again), request/report/spec/parts/inventory validation and coercion (including that
@@ -401,7 +401,7 @@ and transcript cap, the suggestion catalog and combobox helpers, the observabili
 the stale-build matcher, the `requestJson` failure shape, and the three `package.json` script
 invariants whose regression is silent.
 
-The other four load real server modules. Three drive route handlers. `diagnose-route.test.mjs` runs `/api/diagnose`
+The other seven load real server modules. Six drive route handlers. `diagnose-route.test.mjs` runs `/api/diagnose`
 against an in-memory SQLite database with `fetch` stubbed, so it pins what the handler
 does with a `caseId` (a stale one starts a fresh case and the new id is returned; a live one is
 kept), which upstream refusals earn the unconstrained `response_format` retry, and the per-case
@@ -416,6 +416,18 @@ caller gets only "rejected the request".
 model is called. `write-routes.test.mjs` pins that the five non-billable JSON write routes
 (inventory, a machine, its service log, a case outcome, settings) answer an over-cap body with a
 413 through `readJsonBody` in `app/lib/http.ts`, and that a normal inventory POST still lands.
+`observability-route.test.mjs` pins that `/api/observability` answers 200 with `no-store` and a
+zeroed payload when the store is absent or its `prepare()` throws (logging
+`[observability] telemetry read failed`), that a read prunes rows older than 14 days and keeps
+only the newest 20,000, and that `recentCalls` is at most 40 entries, newest first.
+`health-usage-routes.test.mjs` pins that `/api/health` is 200 `{status:"ok"}` only when
+`SELECT 1` on `APP_DB` succeeds, a body of exactly `{status:"degraded"}` with a 503 when the
+handle is missing or throws (the reason reaches the log, never the body), and still 200 over a
+broken `OBS_DB`; and that `/api/usage` is a 500 with no `APP_DB` and otherwise the current UTC
+month's ledger sum. `settings-route.test.mjs` pins that `GET /api/settings` reports providers as
+booleans that never carry the key, that an out-of-catalog `activeModel`, an unknown key, or an
+array or `null` body is a 400, that a patch with one bad key writes none of its keys, and that a
+valid `PUT` reads back through `GET`.
 The fourth, `usage.test.mjs`, runs the usage ledger (`app/lib/usage.ts`) against in-memory SQLite:
 the UTC month boundary, the token sum, the 13-month prune, and that a broken database never
 throws out of `recordUsage`. Nothing is written to disk and nothing leaves the process. They can only run because
