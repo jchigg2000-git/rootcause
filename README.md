@@ -82,7 +82,8 @@ exposed through a `NEXT_PUBLIC_*` or `VITE_*` variable — they are billable.
 
 Two more, both optional: `DB_DIR` moves the SQLite files off the default `./db` — set
 it to a persistent path in any deployment, or the database is lost on every restart —
-and `ENVIRONMENT=production` turns on HSTS and nothing else.
+and `ENVIRONMENT=production` turns on HSTS and a loud startup warning when `DB_DIR`
+is unset.
 
 ## Running it safely
 

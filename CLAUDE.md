@@ -110,7 +110,8 @@ Two things follow, and both matter more than they look:
 It does two things to every request, both in `app/lib/request-guard.ts`:
 
 - **Security headers on every response**, refused or not. `X-Content-Type-Options`,
-  `X-Frame-Options`, `Referrer-Policy`, plus HSTS when `ENVIRONMENT=production`. HSTS is
+  `X-Frame-Options`, `Referrer-Policy`, plus HSTS when `ENVIRONMENT=production` (the only
+  other thing that flag does is the `DB_DIR`-unset startup warning in `instrumentation.ts`). HSTS is
   production-only on purpose: sending it from a plain-HTTP dev server pins `localhost` to
   HTTPS in the browser for a year and breaks every other project on the machine.
 - **A same-origin check on state-changing API calls.** This is *not* CSRF defence — there
