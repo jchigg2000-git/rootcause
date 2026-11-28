@@ -438,6 +438,17 @@ const SCRIPT = `
 })();
 `.trim();
 
+/**
+ * Shown only with JavaScript off, which is a real case: the report is
+ * downloaded and opened from file://, often in a viewer that runs no script.
+ * Names exactly what SCRIPT wires up, so keep the two in step. Static text,
+ * so nothing here needs escaping; no-print because a print of the page
+ * should not carry a note about its buttons.
+ */
+const NOSCRIPT_NOTICE = `<noscript>
+<div class="callout warning no-print"><strong>JavaScript is disabled.</strong> All report content remains readable, but the print buttons, the jump menu, ranked-list sorting and active-section highlighting do not work. Use the contents links and your browser's own print command instead.</div>
+</noscript>`;
+
 function badge(label?: string): string {
   if (!label) return "";
   const className = EVIDENCE_LABELS[label] ?? "b-na";
@@ -828,6 +839,7 @@ export function renderReport(data: ReportData, make?: string): string {
     </div>
   </nav>
   <main id="main-content">
+${NOSCRIPT_NOTICE}
 ${sections}
   </main>
 </div>

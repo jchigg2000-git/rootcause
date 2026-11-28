@@ -453,6 +453,23 @@ test("repairJson never edits the inside of a string", () => {
   assert.equal(JSON.parse(repairJson('{"a":"he said \\"x, ]\\" and left",}')).a, 'he said "x, ]" and left');
 });
 
+test("a JS-off viewer is told what stops working, inside main before the first section", () => {
+  const html = renderReport(parseReportJson(REPORT_JSON, "2026-08-04"));
+  const notice = html.match(/<noscript>[\s\S]*?<\/noscript>/);
+  assert.ok(notice, "no <noscript> in the report");
+  assert.match(notice[0], /<div class="callout warning[^"]*">/);
+  const main = html.indexOf('<main id="main-content">');
+  assert.ok(main >= 0 && notice.index > main && notice.index < html.indexOf("</main>"), "notice is outside main");
+  assert.ok(notice.index < html.indexOf("<section", main), "notice is not before the first section");
+  // Static text, so it needs no escaping: model content never changes it.
+  const hostile = JSON.parse(REPORT_JSON);
+  hostile.title = '<script>alert(1)</script>"&';
+  const other = renderReport(parseReportJson(JSON.stringify(hostile), "2026-08-04"));
+  assert.equal(other.match(/<noscript>[\s\S]*?<\/noscript>/)[0], notice[0]);
+  // Classes only: nothing the CSP (default-src 'none') would block.
+  assert.doesNotMatch(notice[0], /style=|<script|<img|<link|src=/);
+});
+
 test("the template owns section identity, order, and numbering", () => {
   const html = renderReport(parseReportJson(REPORT_JSON, "2026-08-04"));
 
