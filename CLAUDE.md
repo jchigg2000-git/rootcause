@@ -391,7 +391,7 @@ tokens for research plus 5,339 to format, returning three priced listings.
 `pretest`. `npm run lint` is ESLint only. `npm run typecheck` (`tsc --noEmit`) exists but is
 deliberately not wired into `test` or `build` — CI runs all three.
 
-Eleven of the fourteen files are pure contract/logic tests: no HTTP handler, no database. They
+Eleven of the fifteen files are pure contract/logic tests: no HTTP handler, no database. They
 cover the schema files and the request guard (`request-guard.test.mjs` — security headers, the
 cross-origin rule in both directions, statement idempotency, and that no migration declares an
 owner column again), request/report/spec/parts/inventory validation and coercion (including that
@@ -400,7 +400,7 @@ and transcript cap, the suggestion catalog and combobox helpers, the observabili
 the stale-build matcher, the `requestJson` failure shape, and the three `package.json` script
 invariants whose regression is silent.
 
-The other three drive real route handlers. `diagnose-route.test.mjs` runs `/api/diagnose`
+The other four load real server modules. Three drive route handlers. `diagnose-route.test.mjs` runs `/api/diagnose`
 against an in-memory SQLite database with `fetch` stubbed, so it pins what the handler
 does with a `caseId` (a stale one starts a fresh case and the new id is returned; a live one is
 kept) and which upstream refusals earn the unconstrained `response_format` retry.
@@ -408,7 +408,9 @@ kept) and which upstream refusals earn the unconstrained `response_format` retry
 model is called. `write-routes.test.mjs` pins that the five non-billable JSON write routes
 (inventory, a machine, its service log, a case outcome, settings) answer an over-cap body with a
 413 through `readJsonBody` in `app/lib/http.ts`, and that a normal inventory POST still lands.
-Nothing is written to disk and nothing leaves the process. They can only run because
+The fourth, `usage.test.mjs`, runs the usage ledger (`app/lib/usage.ts`) against in-memory SQLite:
+the UTC month boundary, the token sum, the 13-month prune, and that a broken database never
+throws out of `recordUsage`. Nothing is written to disk and nothing leaves the process. They can only run because
 `tests/support/app-loader.mjs` teaches plain Node the two lookups only Vite performed — the
 `?raw` suffix and extensionless relative imports. **That is the whole reach of the loader**;
 do not grow it into a bundler. Two things follow from running the real modules:
