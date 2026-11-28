@@ -403,7 +403,14 @@ invariants whose regression is silent.
 The other four load real server modules. Three drive route handlers. `diagnose-route.test.mjs` runs `/api/diagnose`
 against an in-memory SQLite database with `fetch` stubbed, so it pins what the handler
 does with a `caseId` (a stale one starts a fresh case and the new id is returned; a live one is
-kept) and which upstream refusals earn the unconstrained `response_format` retry.
+kept), which upstream refusals earn the unconstrained `response_format` retry, and the per-case
+token ceiling (a case at or over `perCaseTokenCeiling` gets a 429 before the provider is called;
+one under it proceeds; a ceiling of 0 turns the check off; a missing or stale `caseId` is never
+refused by it). It also pins the report failure paths: a `finish_reason: "length"` report is a
+502 "cut off", prose instead of JSON is a 502 "did not return usable report data", an empty
+completion is a 502 "empty response" — none of them stores a report or marks the case
+reported — and an upstream error's body (account, quota) goes to the server log while the
+caller gets only "rejected the request".
 `random-scenario-route.test.mjs` pins that a malformed or oversized body is refused before the
 model is called. `write-routes.test.mjs` pins that the five non-billable JSON write routes
 (inventory, a machine, its service log, a case outcome, settings) answer an over-cap body with a

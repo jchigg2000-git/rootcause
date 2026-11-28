@@ -19,7 +19,9 @@ registerAppLoader();
 const { openDatabase } = await import("../app/lib/db.ts");
 const { env } = await import("../app/lib/server-env.ts");
 const { applySettingsPatch } = await import("../app/lib/settings.ts");
-const { ensureDiagnosticCaseSchema, ensureReportSchema } = await import("../app/lib/cases.ts");
+const { createCase, ensureDiagnosticCaseSchema, ensureReportSchema } = await import(
+  "../app/lib/cases.ts"
+);
 const { POST } = await import("../app/api/diagnose/route.ts");
 
 const INTERVIEW_REPLY = {
@@ -224,4 +226,179 @@ test("a refused response_format earns one unconstrained retry; a server error do
     globalThis.fetch = real;
     delete process.env.HF_TOKEN;
   }
+});
+
+/** A case row as an earlier turn would have left it, with `spent` tokens already accrued. */
+async function seedCase(db, spent = 0) {
+  const id = await createCase(db, {
+    machineId: null,
+    equipment,
+    problem: "Stalls under load",
+    modelId: "Qwen/Qwen2.5-7B-Instruct",
+    photoCount: 0,
+  });
+  await db.prepare("UPDATE diagnostic_case SET tokens_spent = ? WHERE id = ?").bind(spent, id).run();
+  return id;
+}
+
+/** Answers every provider call with `respond()` and counts the calls. */
+function stubFetch(respond) {
+  const real = globalThis.fetch;
+  process.env.HF_TOKEN = "test-token";
+  const calls = { count: 0 };
+  globalThis.fetch = async () => {
+    calls.count += 1;
+    return respond();
+  };
+  calls.restore = () => {
+    globalThis.fetch = real;
+    delete process.env.HF_TOKEN;
+  };
+  return calls;
+}
+
+const completion = (content, finishReason = "stop") =>
+  Response.json({
+    choices: [{ message: { content }, finish_reason: finishReason }],
+    usage: { prompt_tokens: 100, completion_tokens: 20 },
+  });
+
+/** Settings outlive `freshInstall`, so a test that moves the ceiling puts it back. */
+async function withCeiling(ceiling, run) {
+  await applySettingsPatch(db, { perCaseTokenCeiling: ceiling });
+  try {
+    await run();
+  } finally {
+    await applySettingsPatch(db, { perCaseTokenCeiling: 400_000 });
+  }
+}
+
+test("a case at or over the per-case ceiling is refused with a 429 before the model is called", async () => {
+  const db = await freshInstall();
+  const calls = stubFetch(() => completion(JSON.stringify(INTERVIEW_REPLY)));
+  try {
+    await withCeiling(1_000, async () => {
+      for (const spent of [1_000, 5_000]) {
+        const caseId = await seedCase(db, spent);
+        const response = await POST(
+          request({ action: "interview", caseId, transcript: EARLIER_TURNS }),
+        );
+        assert.equal(response.status, 429, `spent ${spent}`);
+        assert.match((await response.json()).error, /spending limit/);
+      }
+      assert.equal(calls.count, 0, "the provider was called for a case over its ceiling");
+    });
+  } finally {
+    calls.restore();
+  }
+});
+
+test("a case under the ceiling proceeds, and a ceiling of 0 turns the check off", async () => {
+  const db = await freshInstall();
+  const calls = stubFetch(() => completion(JSON.stringify(INTERVIEW_REPLY)));
+  try {
+    await withCeiling(1_000, async () => {
+      const caseId = await seedCase(db, 999);
+      const response = await POST(
+        request({ action: "interview", caseId, transcript: EARLIER_TURNS }),
+      );
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).caseId, caseId);
+    });
+    await withCeiling(0, async () => {
+      const caseId = await seedCase(db, 10_000_000);
+      const response = await POST(
+        request({ action: "interview", caseId, transcript: EARLIER_TURNS }),
+      );
+      assert.equal(response.status, 200);
+    });
+    assert.equal(calls.count, 2);
+  } finally {
+    calls.restore();
+  }
+});
+
+test("a missing or stale caseId is never refused by the ceiling", async () => {
+  // Neither names a row with spend on it, so there is nothing to be over.
+  await freshInstall();
+  const calls = stubFetch(() => completion(JSON.stringify(INTERVIEW_REPLY)));
+  try {
+    await withCeiling(1, async () => {
+      assert.equal((await POST(request({ action: "interview" }))).status, 200);
+      const stale = await POST(
+        request({ action: "interview", caseId: "gone", transcript: EARLIER_TURNS }),
+      );
+      assert.equal(stale.status, 200);
+    });
+  } finally {
+    calls.restore();
+  }
+});
+
+/**
+ * Runs one report call against a live case and returns the response, its
+ * body, the case row, the report rows, and every `console.error` line — the
+ * handler logs upstream detail on purpose, and the tests check where it went.
+ */
+async function reportFailure(respond) {
+  const db = await freshInstall();
+  const caseId = await seedCase(db);
+  const calls = stubFetch(respond);
+  const logged = [];
+  const realError = console.error;
+  console.error = (...args) => logged.push(args.join(" "));
+  try {
+    const response = await POST(
+      request({ action: "report", caseId, transcript: EARLIER_TURNS }),
+    );
+    const body = await response.json();
+    await settle();
+    const [row] = await rows(db, "SELECT status FROM diagnostic_case WHERE id = ?", caseId);
+    const reports = await rows(db, "SELECT case_id FROM report");
+    return { response, body, row, reports, logged };
+  } finally {
+    console.error = realError;
+    calls.restore();
+  }
+}
+
+test("a report the provider cut off is a 502, and nothing is stored as reported", async () => {
+  // Parseable JSON on purpose: finish_reason is the authoritative signal, and
+  // an object that happens to close is still an unfinished report.
+  const { response, body, row, reports } = await reportFailure(() => completion("{}", "length"));
+  assert.equal(response.status, 502);
+  assert.match(body.error, /cut off/);
+  assert.equal(reports.length, 0);
+  assert.notEqual(row.status, "reported");
+});
+
+test("a report that is prose rather than JSON is a 502 and stores no report", async () => {
+  const { response, body, row, reports } = await reportFailure(() =>
+    completion("I'm sorry, I can't produce a report for this machine."),
+  );
+  assert.equal(response.status, 502);
+  assert.match(body.error, /did not return usable report data/);
+  assert.equal(reports.length, 0);
+  assert.notEqual(row.status, "reported");
+});
+
+test("an empty completion is a 502 'empty response' and stores no report", async () => {
+  const { response, body, reports } = await reportFailure(() => completion(""));
+  assert.equal(response.status, 502);
+  assert.match(body.error, /empty response/);
+  assert.equal(reports.length, 0);
+});
+
+test("an upstream error's account and quota detail reaches the log, never the caller", async () => {
+  const { response, body, reports, logged } = await reportFailure(() =>
+    Response.json({ error: { message: "quota for org-123 exceeded" } }, { status: 500 }),
+  );
+  assert.equal(response.status, 500);
+  assert.equal(body.error, "The diagnostic model rejected the request.");
+  assert.doesNotMatch(JSON.stringify(body), /org-123|quota/);
+  assert.ok(
+    logged.some((line) => line.includes("org-123")),
+    "the upstream detail was not logged for the operator",
+  );
+  assert.equal(reports.length, 0);
 });
