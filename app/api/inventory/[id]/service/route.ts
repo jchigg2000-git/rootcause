@@ -1,9 +1,12 @@
 import { env } from "../../../../lib/server-env.ts";
-import { jsonError, jsonResponse } from "../../../../lib/http.ts";
+import { jsonError, jsonResponse, readJsonBody } from "../../../../lib/http.ts";
 import { addServiceEntry } from "../../../../lib/inventory.ts";
 import { validateServiceEntry } from "../../contract.ts";
 
 type Context = { params: Promise<{ id: string }> };
+
+/** Sized to `validateServiceEntry`: a 500-char note, a date and an hour reading. */
+const MAX_BODY_BYTES = 4 * 1024;
 
 /**
  * Add one dated maintenance entry to a machine. The insert is an
@@ -14,12 +17,9 @@ export async function POST(request: Request, context: Context) {
   const db = env.APP_DB;
   if (!db) return jsonError("Inventory storage is not configured on the server.", 500);
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return jsonError("The request could not be read.", 400);
-  }
+  const read = await readJsonBody(request, MAX_BODY_BYTES);
+  if (!read.ok) return read.response;
+  const body = read.body;
 
   const validated = validateServiceEntry(body);
   if (!validated.ok) return jsonError(validated.error, 400);

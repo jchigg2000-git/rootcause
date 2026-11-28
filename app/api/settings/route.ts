@@ -1,6 +1,6 @@
 import type { Database } from "../../lib/db.ts";
 import { env } from "../../lib/server-env.ts";
-import { jsonError, jsonResponse } from "../../lib/http.ts";
+import { jsonError, jsonResponse, readJsonBody } from "../../lib/http.ts";
 import { MODEL_CATALOG, PROVIDERS, applySettingsPatch, getSettings } from "../../lib/settings.ts";
 import { providerConfigured } from "../diagnose/providers.ts";
 
@@ -21,6 +21,9 @@ const payload = async (db: Database) => ({
   providers: providerStatus(),
 });
 
+/** Three short settings; a model id is the longest value. */
+const MAX_BODY_BYTES = 4 * 1024;
+
 export async function GET() {
   const db = env.APP_DB;
   if (!db) return jsonError("Settings storage is not configured on the server.", 500);
@@ -31,16 +34,13 @@ export async function PUT(request: Request) {
   const db = env.APP_DB;
   if (!db) return jsonError("Settings storage is not configured on the server.", 500);
 
-  let patch: Record<string, unknown>;
-  try {
-    const body: unknown = await request.json();
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-      return jsonError("Send an object of settings to change.", 400);
-    }
-    patch = body as Record<string, unknown>;
-  } catch {
-    return jsonError("The request could not be read.", 400);
+  const read = await readJsonBody(request, MAX_BODY_BYTES);
+  if (!read.ok) return read.response;
+  const body = read.body;
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return jsonError("Send an object of settings to change.", 400);
   }
+  const patch = body as Record<string, unknown>;
 
   const result = await applySettingsPatch(db, patch);
   if (!result.ok) return jsonError(result.error, 400);

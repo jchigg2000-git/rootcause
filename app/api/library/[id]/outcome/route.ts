@@ -1,5 +1,5 @@
 import { env } from "../../../../lib/server-env.ts";
-import { jsonError, jsonResponse } from "../../../../lib/http.ts";
+import { jsonError, jsonResponse, readJsonBody } from "../../../../lib/http.ts";
 import {
   clearCaseOutcome,
   readCaseOutcome,
@@ -9,6 +9,9 @@ import {
 import { parseReportJson } from "../../../diagnose/report-schema.ts";
 
 type Context = { params: Promise<{ id: string }> };
+
+/** The body is `{rank}` and nothing else. */
+const MAX_BODY_BYTES = 1024;
 
 /**
  * Mark (or clear) which ranked fix resolved a case.
@@ -22,12 +25,9 @@ export async function POST(request: Request, context: Context) {
   const db = env.APP_DB;
   if (!db) return jsonError("Report storage is not configured on the server.", 500);
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return jsonError("The request could not be read.", 400);
-  }
+  const read = await readJsonBody(request, MAX_BODY_BYTES);
+  if (!read.ok) return read.response;
+  const body = read.body;
   const rank = (body as { rank?: unknown })?.rank;
   if (typeof rank !== "number" || !Number.isInteger(rank) || rank < 1 || rank > 20) {
     return jsonError("Pick a fix from the report's ranked list.", 400);

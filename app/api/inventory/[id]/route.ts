@@ -1,5 +1,5 @@
 import { env } from "../../../lib/server-env.ts";
-import { jsonError, jsonResponse } from "../../../lib/http.ts";
+import { jsonError, jsonResponse, readJsonBody } from "../../../lib/http.ts";
 import {
   deleteMachine,
   getMachine,
@@ -12,6 +12,9 @@ import { validateMachineInput } from "../contract.ts";
 type Context = { params: Promise<{ id: string }> };
 
 /** Read, edit and delete one machine. */
+
+/** Sized to `validateMachineInput`: 4,000 maintenance chars at up to 3 UTF-8 bytes each, plus the short fields. */
+const MAX_BODY_BYTES = 16 * 1024;
 
 /** Everything a machine's expanded card shows, in one round trip. */
 export async function GET(_request: Request, context: Context) {
@@ -33,12 +36,9 @@ export async function PUT(request: Request, context: Context) {
   const db = env.APP_DB;
   if (!db) return jsonError("Inventory storage is not configured on the server.", 500);
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return jsonError("The request could not be read.", 400);
-  }
+  const read = await readJsonBody(request, MAX_BODY_BYTES);
+  if (!read.ok) return read.response;
+  const body = read.body;
 
   const validated = validateMachineInput(body);
   if (!validated.ok) return jsonError(validated.error, 400);
