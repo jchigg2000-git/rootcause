@@ -77,7 +77,7 @@ export async function POST(request: Request) {
   });
 
   if (env.APP_DB) {
-    void recordUsage(env.APP_DB, "random-scenario", outcome.ok ? outcome.usage : undefined);
+    void recordUsage(env.APP_DB, "random-scenario", outcome.usage);
   }
 
   if (!outcome.ok) {

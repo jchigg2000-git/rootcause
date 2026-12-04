@@ -99,6 +99,12 @@ export type ChatOutcome =
       detail: string;
       /** The failure is consistent with the model not accepting images. */
       imageHint: boolean;
+      /**
+       * Tokens billed before the failure, when a response came back at all — a
+       * refusal, an empty answer, a turn that never stopped pausing. Absent when
+       * nothing was answered (a transport error, an HTTP refusal).
+       */
+      usage?: { inputTokens: number | null; outputTokens: number | null };
     };
 
 /** Whether a provider has the credentials it needs, without revealing them. */
@@ -123,8 +129,8 @@ export async function runChat(request: ChatRequest): Promise<ChatOutcome> {
     provider,
     model: request.model,
     durationMs: Date.now() - started,
-    inputTokens: outcome.ok ? (outcome.usage?.inputTokens ?? null) : null,
-    outputTokens: outcome.ok ? (outcome.usage?.outputTokens ?? null) : null,
+    inputTokens: outcome.usage?.inputTokens ?? null,
+    outputTokens: outcome.usage?.outputTokens ?? null,
     ok: outcome.ok,
     status: outcome.ok ? null : outcome.status,
     truncated: outcome.ok ? outcome.truncated : false,
@@ -170,11 +176,11 @@ async function runAnthropic(request: ChatRequest): Promise<ChatOutcome> {
   ];
   if (request.handoff) messages.push({ role: "user", content: request.handoff });
 
-  // One deadline for the whole turn, resumes included. The client's own
-  // `timeout` restarts on every request (and on its retry), so a turn that
-  // paused twice could otherwise run several times the ceiling the route
-  // chose. Shared across every segment, this keeps `timeoutMs` meaning what
-  // the caller set it to.
+  // One deadline for the whole turn, resumes and retry included. The client's
+  // own `timeout` covers each request only until its headers arrive — a
+  // stalled stream body was never bounded at all — and it restarts on every
+  // resume and retry. Shared across every segment, this makes `timeoutMs` the
+  // wall-clock ceiling the routes' comments describe.
   const deadline = AbortSignal.timeout(request.timeoutMs);
 
   try {
@@ -251,11 +257,18 @@ async function runAnthropic(request: ChatRequest): Promise<ChatOutcome> {
         "The model's web research did not finish. Please try again.",
         `stop_reason=pause_turn after ${segments.length} segments`,
         false,
+        sumUsage(segments),
       );
     }
 
     if (message.stop_reason === "refusal") {
-      return fail(502, "The diagnostic model declined this request.", "stop_reason=refusal", false);
+      return fail(
+        502,
+        "The diagnostic model declined this request.",
+        "stop_reason=refusal",
+        false,
+        sumUsage(segments),
+      );
     }
 
     const textOf = (blocks: Anthropic.ContentBlock[]) =>
@@ -274,12 +287,15 @@ async function runAnthropic(request: ChatRequest): Promise<ChatOutcome> {
         "The model's web research did not finish. Please try again.",
         `resumed turn ended with no text after ${segments.length} segments`,
         false,
+        sumUsage(segments),
       );
     }
 
     const content = textOf(segments.flatMap((segment) => segment.content)).trim();
 
-    if (!content) return fail(502, "The diagnostic model returned an empty response.", "", false);
+    if (!content) {
+      return fail(502, "The diagnostic model returned an empty response.", "", false, sumUsage(segments));
+    }
     return {
       ok: true,
       content,
@@ -465,7 +481,9 @@ async function runHuggingFace(request: ChatRequest): Promise<ChatOutcome> {
   }
 
   const content = getAssistantContent(payload);
-  if (!content) return fail(502, "The diagnostic model returned an empty response.", "");
+  if (!content) {
+    return fail(502, "The diagnostic model returned an empty response.", "", false, getUsage(payload));
+  }
 
   return {
     ok: true,
@@ -519,8 +537,14 @@ async function safeUpstreamError(response: Response): Promise<string> {
   }
 }
 
-function fail(status: number, message: string, detail: string, imageHint = false): ChatOutcome {
-  return { ok: false, status, message, detail, imageHint };
+function fail(
+  status: number,
+  message: string,
+  detail: string,
+  imageHint = false,
+  usage?: { inputTokens: number | null; outputTokens: number | null },
+): ChatOutcome {
+  return { ok: false, status, message, detail, imageHint, ...(usage ? { usage } : {}) };
 }
 
 /**

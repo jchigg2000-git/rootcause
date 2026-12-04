@@ -74,7 +74,7 @@ export async function POST(request: Request) {
 
   // Phase 1 — grounded research.
   const research = await runChat(buildResearchRequest(machine, partQuery));
-  if (research.ok) void recordUsage(db, "parts-research", research.usage);
+  void recordUsage(db, "parts-research", research.usage);
   if (!research.ok) {
     if (research.detail) console.error(`[parts-lookup] research upstream: ${research.detail}`);
     return jsonError(research.message, research.status);
@@ -82,7 +82,7 @@ export async function POST(request: Request) {
 
   // Phase 2 — schema-constrained transcription.
   const outcome = await runChat(buildFormatRequest(machine, partQuery, research.content));
-  if (outcome.ok) void recordUsage(db, "parts-format", outcome.usage);
+  void recordUsage(db, "parts-format", outcome.usage);
   if (!outcome.ok) {
     if (outcome.detail) console.error(`[parts-lookup] format upstream: ${outcome.detail}`);
     return jsonError(outcome.message, outcome.status);

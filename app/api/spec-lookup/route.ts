@@ -92,7 +92,7 @@ export async function POST(request: Request) {
   let notes = "";
   if (groundingSupported(provider)) {
     const research = await runChat(buildResearchRequest(body, model));
-    if (db && research.ok) void recordUsage(db, "spec-research", research.usage);
+    if (db) void recordUsage(db, "spec-research", research.usage);
     if (!research.ok) {
       if (research.detail) console.error(`[spec-lookup] research upstream: ${research.detail}`);
       return jsonError(research.message, research.status);
@@ -103,7 +103,7 @@ export async function POST(request: Request) {
   // Phase 2 — format. Schema on, tools off; see `prompts.ts` for why these
   // cannot be one call.
   const outcome = await runChat(buildFormatRequest(body, model, notes));
-  if (db && outcome.ok) void recordUsage(db, "spec-format", outcome.usage);
+  if (db) void recordUsage(db, "spec-format", outcome.usage);
 
   if (!outcome.ok) {
     if (outcome.detail) console.error(`[spec-lookup] format upstream: ${outcome.detail}`);

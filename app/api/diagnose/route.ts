@@ -187,17 +187,16 @@ export async function POST(request: Request) {
 
   const outcome = await runChat(buildChatRequest(body, model));
 
-  // Spend is recorded win or lose the parse — the tokens were billed either
-  // way. Failed calls carry no usage and record nothing.
+  // Spend is recorded whenever the provider billed for an answer — win or lose
+  // the parse, and on a failure that still came back with tokens (a refusal,
+  // an empty completion). Only a call that was never answered carries no
+  // usage and records nothing.
   if (db) {
-    void recordUsage(
-      db,
-      body.action === "report" ? "report" : "interview",
-      outcome.ok ? outcome.usage : undefined,
-    );
+    void recordUsage(db, body.action === "report" ? "report" : "interview", outcome.usage);
   }
-  // Same spend, accrued against the case, for the ceiling above.
-  if (db && caseId && outcome.ok) {
+  // Same spend, accrued against the case, for the ceiling above — a case that
+  // keeps failing after billing must still be able to reach it.
+  if (db && caseId && outcome.usage) {
     const spent = (outcome.usage?.inputTokens ?? 0) + (outcome.usage?.outputTokens ?? 0);
     void addCaseTokens(db, caseId, spent);
   }

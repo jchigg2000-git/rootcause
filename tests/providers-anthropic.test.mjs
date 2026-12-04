@@ -176,6 +176,9 @@ test("a turn that never stops pausing ends as a failure, not as partial notes", 
     assert.equal(outcome.status, 502);
     assert.match(outcome.message, /did not finish/);
     assert.equal(bodies.length, 3, "the first call plus two resumes, never an open loop");
+    // All three segments were billed; the failure must still say so, or the
+    // usage ledger and telemetry never see the spend.
+    assert.deepEqual(outcome.usage, { inputTokens: 300, outputTokens: 30 });
   } finally {
     bodies.restore();
   }

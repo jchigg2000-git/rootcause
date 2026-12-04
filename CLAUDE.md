@@ -153,6 +153,12 @@ the refusal is `{"error":"Cross-origin request rejected."}` in JSON with the hea
   closed.
 - The refusal is a **429** and names the case, not the account.
 
+Spend is recorded whenever the provider billed for an answer, failures included: a refusal, an
+empty completion or a turn that never stopped pausing carries `usage` on its failed
+`ChatOutcome`, and every billable route records it (and `/api/diagnose` accrues it to the case,
+so a case that keeps failing still reaches its ceiling). Only a call that was never answered —
+a transport error, an HTTP refusal — records nothing, because there is nothing to count.
+
 `app/lib/usage.ts` records; it never enforces. The `usage_ledger` it writes is the
 durable record of what the install has cost — 13-month retention, deliberately not the
 14-day observability store — and `/api/usage` reads it for the month-to-date figure on
@@ -421,7 +427,8 @@ refused by it). It also pins the report failure paths: a `finish_reason: "length
 502 "cut off", prose instead of JSON is a 502 "did not return usable report data", an empty
 completion is a 502 "empty response" — none of them stores a report or marks the case
 reported — and an upstream error's body (account, quota) goes to the server log while the
-caller gets only "rejected the request".
+caller gets only "rejected the request". A billed failure (an empty completion that still carried
+usage) lands in `usage_ledger` and the case's `tokens_spent` all the same.
 `random-scenario-route.test.mjs` pins that a malformed or oversized body is refused before the
 model is called. `write-routes.test.mjs` pins that the five non-billable JSON write routes
 (inventory, a machine, its service log, a case outcome, settings) answer an over-cap body with a

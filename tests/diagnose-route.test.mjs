@@ -353,7 +353,11 @@ async function reportFailure(respond) {
     );
     const body = await response.json();
     await settle();
-    const [row] = await rows(db, "SELECT status FROM diagnostic_case WHERE id = ?", caseId);
+    const [row] = await rows(
+      db,
+      "SELECT status, tokens_spent FROM diagnostic_case WHERE id = ?",
+      caseId,
+    );
     const reports = await rows(db, "SELECT case_id FROM report");
     return { response, body, row, reports, logged };
   } finally {
@@ -387,6 +391,21 @@ test("an empty completion is a 502 'empty response' and stores no report", async
   assert.equal(response.status, 502);
   assert.match(body.error, /empty response/);
   assert.equal(reports.length, 0);
+});
+
+test("a billed completion that fails still reaches the usage ledger and the case's spend", async () => {
+  // An empty or refused completion is still a billed call. Recording spend
+  // only on success left the month-to-date figure short and let a case that
+  // kept failing slip under its per-case ceiling.
+  await db.prepare("DELETE FROM usage_ledger").run().catch(() => {});
+  const { response, row } = await reportFailure(() => completion(""));
+  assert.equal(response.status, 502);
+  const ledger = await rows(db, "SELECT operation, tokens FROM usage_ledger");
+  assert.deepEqual(
+    ledger.map((entry) => [entry.operation, entry.tokens]),
+    [["report", 120]],
+  );
+  assert.equal(row.tokens_spent, 120);
 });
 
 test("an upstream error's account and quota detail reaches the log, never the caller", async () => {
