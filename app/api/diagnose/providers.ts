@@ -170,55 +170,63 @@ async function runAnthropic(request: ChatRequest): Promise<ChatOutcome> {
   ];
   if (request.handoff) messages.push({ role: "user", content: request.handoff });
 
+  // One deadline for the whole turn, resumes included. The client's own
+  // `timeout` restarts on every request (and on its retry), so a turn that
+  // paused twice could otherwise run several times the ceiling the route
+  // chose. Shared across every segment, this keeps `timeoutMs` meaning what
+  // the caller set it to.
+  const deadline = AbortSignal.timeout(request.timeoutMs);
+
   try {
     // Streaming is not optional above ~16k output: thinking is on by default on
     // the current models and `max_tokens` caps thinking *plus* answer, so a
     // report-sized budget will otherwise hit the SDK's HTTP timeout.
-    const send = () => client.messages.stream({
-      model: request.model,
-      max_tokens: request.maxTokens,
-      // The system prompt is a top-level field here, never a message.
-      system: request.system,
-      messages,
-      // Server-side retrieval. Mutually exclusive with the schema below — see
-      // the `search` field's comment for the measured reason.
-      ...(request.search
-        ? {
-            tools: [
-              {
-                type: "web_search_20260318" as const,
-                name: "web_search" as const,
-                max_uses: request.search.maxSearches,
-              },
-              {
-                type: "web_fetch_20260318" as const,
-                name: "web_fetch" as const,
-                max_uses: request.search.maxFetches,
-              },
-            ],
-          }
-        : {}),
-      // Schema-constrained decoding, the Anthropic analogue of the HF router's
-      // `response_format: { type: "json_object" }`. Strictly stronger: it
-      // constrains the shape, not merely the syntax.
-      //
-      // `effort` only for models that take it: Haiku 4.5 400s on the parameter
-      // ("This model does not support the effort parameter", measured
-      // 2026-08-06), so it is keyed off the model family here rather than
-      // making every Haiku call site carry the exception.
-      ...(request.schema
-        ? {
-            output_config: {
-              format: { type: "json_schema" as const, schema: request.schema },
-              ...(supportsEffort(request.model) ? { effort: request.effort } : {}),
-            },
-          }
-        : supportsEffort(request.model)
-          ? { output_config: { effort: request.effort } }
+    const send = () =>
+      client.messages.stream({
+        model: request.model,
+        max_tokens: request.maxTokens,
+        // The system prompt is a top-level field here, never a message.
+        system: request.system,
+        messages,
+        // Server-side retrieval. Mutually exclusive with the schema below — see
+        // the `search` field's comment for the measured reason.
+        ...(request.search
+          ? {
+              tools: [
+                {
+                  type: "web_search_20260318" as const,
+                  name: "web_search" as const,
+                  max_uses: request.search.maxSearches,
+                },
+                {
+                  type: "web_fetch_20260318" as const,
+                  name: "web_fetch" as const,
+                  max_uses: request.search.maxFetches,
+                },
+              ],
+            }
           : {}),
-      // No `temperature` / `top_p` / `top_k` — the current models reject them
-      // with a 400. Determinism comes from the prompt and from effort.
-    });
+        // Schema-constrained decoding, the Anthropic analogue of the HF router's
+        // `response_format: { type: "json_object" }`. Strictly stronger: it
+        // constrains the shape, not merely the syntax.
+        //
+        // `effort` only for models that take it: Haiku 4.5 400s on the parameter
+        // ("This model does not support the effort parameter", measured
+        // 2026-08-06), so it is keyed off the model family here rather than
+        // making every Haiku call site carry the exception.
+        ...(request.schema
+          ? {
+              output_config: {
+                format: { type: "json_schema" as const, schema: request.schema },
+                ...(supportsEffort(request.model) ? { effort: request.effort } : {}),
+              },
+            }
+          : supportsEffort(request.model)
+            ? { output_config: { effort: request.effort } }
+            : {}),
+        // No `temperature` / `top_p` / `top_k` — the current models reject them
+        // with a 400. Determinism comes from the prompt and from effort.
+      }, { signal: deadline });
 
     // A grounded call runs the provider's server-side search loop, and when
     // that loop reaches its iteration limit the turn comes back with
@@ -250,12 +258,26 @@ async function runAnthropic(request: ChatRequest): Promise<ChatOutcome> {
       return fail(502, "The diagnostic model declined this request.", "stop_reason=refusal", false);
     }
 
-    const content = segments
-      .flatMap((segment) => segment.content)
-      .filter((block): block is Anthropic.TextBlock => block.type === "text")
-      .map((block) => block.text)
-      .join("")
-      .trim();
+    const textOf = (blocks: Anthropic.ContentBlock[]) =>
+      blocks
+        .filter((block): block is Anthropic.TextBlock => block.type === "text")
+        .map((block) => block.text)
+        .join("");
+
+    // Text written before a pause is narration ("Searching dealer listings."),
+    // not the answer. A resumed turn that then finishes silent has produced no
+    // notes, and passing the narration on as if it were them is the failure
+    // the resume exists to prevent.
+    if (segments.length > 1 && !textOf(message.content).trim()) {
+      return fail(
+        502,
+        "The model's web research did not finish. Please try again.",
+        `resumed turn ended with no text after ${segments.length} segments`,
+        false,
+      );
+    }
+
+    const content = textOf(segments.flatMap((segment) => segment.content)).trim();
 
     if (!content) return fail(502, "The diagnostic model returned an empty response.", "", false);
     return {
@@ -295,6 +317,24 @@ function sumUsage(segments: Anthropic.Message[]): {
 }
 
 function anthropicFailure(error: unknown, hasImages: boolean): ChatOutcome {
+  // The SDK's timeout, abort and connection errors are all `APIError`
+  // subclasses with no status, so they must be sorted out before the generic
+  // branch below — which would otherwise tell the operator the model
+  // "rejected" a request it never answered. The `deadline` signal surfaces as
+  // a user abort; the client's own per-request timeout as a connection timeout.
+  if (
+    error instanceof Anthropic.APIUserAbortError ||
+    error instanceof Anthropic.APIConnectionTimeoutError
+  ) {
+    return fail(502, "The diagnostic model took too long to respond. Please try again.", "timeout");
+  }
+  if (error instanceof Anthropic.APIConnectionError) {
+    return fail(
+      502,
+      "The diagnostic model could not be reached. Please try again.",
+      `connection: ${String(error.message).replace(/\s+/g, " ").slice(0, 240)}`,
+    );
+  }
   if (error instanceof Anthropic.APIError) {
     const status = error.status ?? 502;
     return fail(

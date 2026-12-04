@@ -407,7 +407,11 @@ The other eight load real server modules. Six drive route handlers.
 missed stub fails rather than bills). It pins that a `pause_turn` — what a grounded call returns
 when the provider's server-side search loop hits its iteration limit — is resumed by echoing the
 assistant content with no added user message, that text and usage accumulate across the billed
-segments, and that a turn still paused after two resumes is a 502 rather than partial notes. `diagnose-route.test.mjs` runs `/api/diagnose`
+segments, and that a turn still paused after two resumes — or resumed and then finished with no
+text — is a 502 rather than partial notes. It also pins that `timeoutMs` is one deadline for the
+whole turn, resumes and SDK retry included, and that the SDK's timeout and connection errors
+(which are `APIError` subclasses with no status) read as "took too long" / "could not be
+reached", never as the model "rejecting" the request. `diagnose-route.test.mjs` runs `/api/diagnose`
 against an in-memory SQLite database with `fetch` stubbed, so it pins what the handler
 does with a `caseId` (a stale one starts a fresh case and the new id is returned; a live one is
 kept), which upstream refusals earn the unconstrained `response_format` retry, and the per-case

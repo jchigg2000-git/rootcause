@@ -79,6 +79,14 @@ function stubAnthropic(replies) {
   globalThis.fetch = async (_url, init) => {
     bodies.push(JSON.parse(init.body));
     const next = replies.length > 1 ? replies.shift() : replies[0];
+    if (next === "hang") {
+      // A provider that never answers: settles only when the caller aborts.
+      return new Promise((_resolve, reject) => {
+        const abort = () => reject(init.signal.reason ?? new DOMException("aborted", "AbortError"));
+        if (init.signal?.aborted) abort();
+        else init.signal?.addEventListener("abort", abort, { once: true });
+      });
+    }
     return next();
   };
   bodies.restore = () => {
@@ -184,6 +192,75 @@ test("an ordinary finished turn is one call, unchanged", async () => {
     assert.equal(outcome.content, "Notes.");
     assert.deepEqual(outcome.usage, { inputTokens: 40, outputTokens: 5 });
     assert.equal(bodies.length, 1);
+  } finally {
+    bodies.restore();
+  }
+});
+
+test("a resumed turn that ends without notes is a failure, not the preamble", async () => {
+  // The preamble before a pause is narration ("Searching dealer listings."),
+  // not notes. If the resumed segment then finishes with no text at all, the
+  // preamble is all there is, and handing it to the formatter is the bug the
+  // resume exists to prevent.
+  const bodies = stubAnthropic([
+    () =>
+      sseMessage({
+        text: "Pre. ",
+        stopReason: "pause_turn",
+        inputTokens: 100,
+        outputTokens: 10,
+        searchQuery: "filter",
+      }),
+    () => sseMessage({ text: "", stopReason: "end_turn", inputTokens: 120, outputTokens: 4 }),
+  ]);
+  try {
+    const outcome = await runChat(researchRequest);
+    assert.equal(outcome.ok, false, JSON.stringify(outcome));
+    assert.equal(outcome.status, 502);
+    assert.equal(bodies.length, 2);
+  } finally {
+    bodies.restore();
+  }
+});
+
+test("timeoutMs bounds the whole resumed turn, and a timeout says so", async () => {
+  // Each resume used to get a fresh `timeoutMs` (plus an SDK retry), so a
+  // turn that paused twice could hold the operator's page for several times
+  // the route's stated ceiling. And the SDK's own timeout error is an
+  // `APIError`, so it was reported as the model "rejecting" the request.
+  const bodies = stubAnthropic([
+    () =>
+      sseMessage({
+        text: "Searching. ",
+        stopReason: "pause_turn",
+        inputTokens: 100,
+        outputTokens: 10,
+        searchQuery: "filter",
+      }),
+    "hang",
+  ]);
+  const started = Date.now();
+  try {
+    const outcome = await runChat({ ...researchRequest, timeoutMs: 300 });
+    const elapsed = Date.now() - started;
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.message, /took too long/);
+    assert.ok(elapsed < 1_000, `the turn ran ${elapsed}ms against a 300ms ceiling`);
+  } finally {
+    bodies.restore();
+  }
+});
+
+test("an unreachable provider reads as unreachable, not as a rejection", async () => {
+  const bodies = stubAnthropic([
+    () => {
+      throw new TypeError("fetch failed");
+    },
+  ]);
+  try {
+    const outcome = await runChat(researchRequest);
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.message, /could not be reached/);
   } finally {
     bodies.restore();
   }
