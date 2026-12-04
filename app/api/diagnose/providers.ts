@@ -174,7 +174,7 @@ async function runAnthropic(request: ChatRequest): Promise<ChatOutcome> {
     // Streaming is not optional above ~16k output: thinking is on by default on
     // the current models and `max_tokens` caps thinking *plus* answer, so a
     // report-sized budget will otherwise hit the SDK's HTTP timeout.
-    const stream = client.messages.stream({
+    const send = () => client.messages.stream({
       model: request.model,
       max_tokens: request.maxTokens,
       // The system prompt is a top-level field here, never a message.
@@ -219,31 +219,79 @@ async function runAnthropic(request: ChatRequest): Promise<ChatOutcome> {
       // No `temperature` / `top_p` / `top_k` — the current models reject them
       // with a 400. Determinism comes from the prompt and from effort.
     });
-    const message = await stream.finalMessage();
+
+    // A grounded call runs the provider's server-side search loop, and when
+    // that loop reaches its iteration limit the turn comes back with
+    // `stop_reason: "pause_turn"` — HTTP 200, usually a line of preamble and a
+    // pending `server_tool_use` block, none of the notes. It is resumed by
+    // sending the assistant content back exactly as received, with no new user
+    // message. Every segment is billed, so text and usage accumulate across
+    // them. The cap keeps a turn that never settles from re-sending the whole
+    // context indefinitely; hitting it is a failure, not a partial answer.
+    const segments: Anthropic.Message[] = [];
+    let message = await send().finalMessage();
+    segments.push(message);
+    while (message.stop_reason === "pause_turn" && segments.length <= MAX_PAUSE_RESUMES) {
+      messages.push({ role: "assistant", content: message.content });
+      message = await send().finalMessage();
+      segments.push(message);
+    }
+
+    if (message.stop_reason === "pause_turn") {
+      return fail(
+        502,
+        "The model's web research did not finish. Please try again.",
+        `stop_reason=pause_turn after ${segments.length} segments`,
+        false,
+      );
+    }
 
     if (message.stop_reason === "refusal") {
       return fail(502, "The diagnostic model declined this request.", "stop_reason=refusal", false);
     }
 
-    const content = message.content
+    const content = segments
+      .flatMap((segment) => segment.content)
       .filter((block): block is Anthropic.TextBlock => block.type === "text")
       .map((block) => block.text)
       .join("")
       .trim();
 
-    if (!content) return fail(502, "The diagnostic model returned an empty response.", "");
+    if (!content) return fail(502, "The diagnostic model returned an empty response.", "", false);
     return {
       ok: true,
       content,
       truncated: message.stop_reason === "max_tokens",
-      usage: {
-        inputTokens: message.usage?.input_tokens ?? null,
-        outputTokens: message.usage?.output_tokens ?? null,
-      },
+      usage: sumUsage(segments),
     };
   } catch (error) {
     return anthropicFailure(error, request.images.length > 0);
   }
+}
+
+/**
+ * How many times a paused server-tool turn is resumed before giving up. Each
+ * resume re-sends the whole context, so this is a spend bound as much as a
+ * loop guard. The research prompts state a 3+2 or 6+3 search budget, well
+ * inside two pauses' worth of server iterations.
+ */
+const MAX_PAUSE_RESUMES = 2;
+
+/** Token counts across every billed segment of one resumed turn. */
+function sumUsage(segments: Anthropic.Message[]): {
+  inputTokens: number | null;
+  outputTokens: number | null;
+} {
+  const total = (pick: (usage: Anthropic.Usage) => number | null | undefined) => {
+    const counts = segments
+      .map((segment) => (segment.usage ? pick(segment.usage) : null))
+      .filter((count): count is number => typeof count === "number");
+    return counts.length ? counts.reduce((sum, count) => sum + count, 0) : null;
+  };
+  return {
+    inputTokens: total((usage) => usage.input_tokens),
+    outputTokens: total((usage) => usage.output_tokens),
+  };
 }
 
 function anthropicFailure(error: unknown, hasImages: boolean): ChatOutcome {
